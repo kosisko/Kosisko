@@ -1,5 +1,6 @@
 'use client';
 
+import { applyAutomaticDomLanguage, readStoredKosiskoLang } from "@/lib/kosiskoAutoTranslator";
 import React, { useState, useEffect, useRef } from 'react';
 import {
   KOSISKO_TEXTURES_REGISTRY,
@@ -47,6 +48,7 @@ export interface KosiskoStudioState {
   cardRadius: number;
   glassBlur: number;
   velocity: MotionVelocityType;
+  language?: 'en' | 'hi';
   features: Record<string, boolean>;
 }
 
@@ -465,9 +467,21 @@ export default function KosiskoStudioDrawer({
     setTab(initialTab);
   }, [initialTab, isOpen]);
 
+  const getCustomThemesStorageKey = () => {
+    if (typeof document === 'undefined') return 'kosisko_custom_themes_user__guest';
+    const m = document.cookie.match(/(?:^|;\s*)kosisko_active_user=([^;]+)/);
+    const u = m && m[1] ? decodeURIComponent(m[1]).trim().toLowerCase().replace(/[^a-z0-9@._-]/g, '') : '';
+    return `kosisko_custom_themes_user__${u || 'guest'}`;
+  };
+
   useEffect(() => {
     try {
-      const raw = localStorage.getItem('kosisko_custom_themes_v1');
+      const cloudPresets = (studio as any)?.custom_presets;
+      if (Array.isArray(cloudPresets) && cloudPresets.length > 0) {
+        setSavedCustomThemes(cloudPresets);
+        try { localStorage.setItem(getCustomThemesStorageKey(), JSON.stringify(cloudPresets)); } catch {}
+      }
+      const raw = localStorage.getItem(getCustomThemesStorageKey());
       if (raw) setSavedCustomThemes(JSON.parse(raw));
     } catch {}
   }, []);
@@ -534,7 +548,7 @@ export default function KosiskoStudioDrawer({
     const nextList = [{ id, name, snapshot: { ...studio, activeThemeId: id } }, ...savedCustomThemes];
     setSavedCustomThemes(nextList);
     try {
-      localStorage.setItem('kosisko_custom_themes_v1', JSON.stringify(nextList));
+      localStorage.setItem(getCustomThemesStorageKey(), JSON.stringify(nextList));
     } catch {}
     onUpdate({ ...studio, activeThemeId: id });
     setCustomThemeName('');
@@ -546,7 +560,7 @@ export default function KosiskoStudioDrawer({
     const nextList = savedCustomThemes.filter((x) => x.id !== id);
     setSavedCustomThemes(nextList);
     try {
-      localStorage.setItem('kosisko_custom_themes_v1', JSON.stringify(nextList));
+      localStorage.setItem(getCustomThemesStorageKey(), JSON.stringify(nextList));
     } catch {}
     onPlaySound('click');
   };
@@ -863,7 +877,7 @@ export default function KosiskoStudioDrawer({
                             style={{ backgroundColor: hex }}
                           />
                           <span className="text-[11px] font-bold truncate capitalize">
-                            {zk === 'canvas' ? 'Canvas Bg' : zk === 'topbar' ? 'Top Bar' : zk}
+                            {readStoredKosiskoLang() === 'hi' ? ({accent:'मुख्य रंग (एक्सेंट)',canvas:'बैकग्राउंड रंग',sidebar:'साइडबार',topbar:'ऊपरी पट्टी',cards:'कार्ड्स',borders:'बॉर्डर'}[zk] || zk) : (zk === 'canvas' ? 'Canvas Bg' : zk === 'topbar' ? 'Top Bar' : zk)}
                           </span>
                         </div>
                         <div className="font-mono text-[9px] opacity-80 mt-0.5 truncate">
@@ -1737,6 +1751,32 @@ export default function KosiskoStudioDrawer({
                   >
                     Import DNA
                   </button>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-os-s2 border border-os space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-os-primary">Interface Language / भाषा</span>
+                    <span className="font-mono text-[10px] text-os-accent uppercase">{(studio.language || 'en') === 'hi' ? 'हिंदी' : 'ENGLISH'}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['en', 'hi'] as const).map((lng) => (
+                      <button
+                        key={lng}
+                        onClick={() => {
+                          onUpdate({ ...studio, language: lng });
+                          onPlaySound('click');
+                          onToast(lng === 'hi' ? 'भाषा हिंदी में बदली गई' : 'Interface language set to English', true);
+                        }}
+                        className={`py-2 px-3 rounded-lg text-xs font-bold cursor-pointer border ${
+                          (studio.language || 'en') === lng
+                            ? 'bg-os-accent border-transparent font-extrabold'
+                            : 'bg-os-s1 border-os text-os-muted hover:text-os-primary'
+                        }`}
+                      >
+                        {lng === 'en' ? 'English (EN)' : 'हिंदी (HI)'}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <button

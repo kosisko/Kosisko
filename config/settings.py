@@ -52,6 +52,7 @@ INSTALLED_APPS = [
 
     # Business App Store Modules
     'pos_billing',
+    'cash_treasury',
 ]
 
 MIDDLEWARE = [

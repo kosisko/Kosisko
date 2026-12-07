@@ -5,6 +5,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 urlpatterns = [
+    path('api/treasury/', include('cash_treasury.urls')),
     path('api/v1/auth/session/revoke', views_passkey.session_revoke),
     path('api/v1/auth/session/self-logout', views_passkey.session_self_logout),
     path('api/v1/auth/passkey/status', views_passkey.passkey_status),

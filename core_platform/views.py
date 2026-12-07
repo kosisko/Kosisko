@@ -533,8 +533,9 @@ class MasterDashboardBootstrapView(APIView):
         tenant_obj = getattr(request, 'tenant', None)
         is_god_mode = getattr(request, 'is_god_mode', False)
 
-        if not tenant_obj:
-            tenant_obj = Tenant.objects.first()
+        if not tenant_obj and getattr(request, 'user', None) and request.user.is_authenticated:
+            _prof = getattr(request.user, 'profile', None)
+            tenant_obj = getattr(_prof, 'tenant', None) or Tenant.objects.filter(owner=request.user).first()
 
         if is_god_mode:
             modules = AppStoreModule.objects.all()
@@ -2173,6 +2174,7 @@ def resolve_user_workspace_payload(user):
         "sso_token": sso_token,
         "requires_onboarding": requires_onboarding,
         "tenant_subdomain": getattr(user_tenant, 'subdomain', None),
+        "studio_preferences": getattr(profile, 'studio_preferences', None) or {},
         "organization_name": org_name,
         "first_name": user.first_name,
         "last_name": user.last_name,
@@ -2390,6 +2392,7 @@ class UserProfileSettingsView(APIView):
             return Response({'error': 'Authentication required.'}, status=401)
 
         data = request.data or {}
+        profile, _ = UserProfile.objects.get_or_create(user=user)
         if 'studio_preferences' in data and isinstance(data['studio_preferences'], dict):
             profile.studio_preferences = data['studio_preferences']
             profile.save(update_fields=['studio_preferences'])

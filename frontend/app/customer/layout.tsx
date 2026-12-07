@@ -1,4 +1,5 @@
 'use client';
+import { applyAutomaticDomLanguage, hasExplicitStoredKosiskoLang, persistKosiskoLang, readStoredKosiskoLang } from "@/lib/kosiskoAutoTranslator";
 
 import React, { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
@@ -37,14 +38,35 @@ function deriveSubdomainBranding() {
   if (typeof window === 'undefined') {
     return { firm: '', sub: 'kosisko.com' };
   }
-  const host = window.location.hostname || 'kosisko.com';
-  const parts = host.split('.');
-  if (parts.length >= 3 && !['www', 'app', 'api'].includes(parts[0])) {
-    const slug = parts[0];
-    const pretty = slug.charAt(0).toUpperCase() + slug.slice(1) + ' Enterprises';
+  const host = (window.location.hostname || 'kosisko.com').toLowerCase();
+  const reserved = ['www', 'app', 'api', 'admin', 'mail', 'kosisko', 'kosisko.com', 'workspace', '__none__', 'localhost'];
+
+  // 1. Custom White-Label Domain (not *.kosisko.com and not localhost)
+  if (!host.endsWith('kosisko.com') && !host.includes('localhost') && !/^[0-9.]+$/.test(host)) {
+    const rootSlug = host.split('.')[0] || '';
+    const pretty = rootSlug ? rootSlug.charAt(0).toUpperCase() + rootSlug.slice(1) + ' Enterprises' : '';
     return { firm: pretty, sub: host };
   }
-  return { firm: '', sub: host };
+
+  // 2. Direct Subdomain Host (*.kosisko.com)
+  const parts = host.split('.');
+  if (parts.length >= 3 && !reserved.includes(parts[0])) {
+    const slug = parts[0];
+    const pretty = slug.charAt(0).toUpperCase() + slug.slice(1) + ' Enterprises';
+    return { firm: pretty, sub: `${slug}.kosisko.com` };
+  }
+
+  // 3. TWA / Mobile App or Root Domain Session locked via kosisko_active_tenant cookie
+  try {
+    const m = document.cookie.match(/(?:^|;\s*)kosisko_active_tenant=([^;]+)/);
+    const cookieSlug = m && m[1] ? decodeURIComponent(m[1]).trim().toLowerCase() : '';
+    if (cookieSlug && !cookieSlug.includes('.') && !reserved.includes(cookieSlug)) {
+      const pretty = cookieSlug.charAt(0).toUpperCase() + cookieSlug.slice(1) + ' Enterprises';
+      return { firm: pretty, sub: `${cookieSlug}.kosisko.com` };
+    }
+  } catch {}
+
+  return { firm: '', sub: 'kosisko.com' };
 }
 
 export default function CustomerLayout({ children }: { children: React.ReactNode }) {
@@ -63,8 +85,77 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
   const [userFullName, setUserFullName] = useState('');
   const [userInitials, setUserInitials] = useState('K');
 
-  // Kosisko OS Studio State
-  const [studio, setStudio] = useState<KosiskoStudioState>(DEFAULT_STUDIO_STATE);
+  const getActiveUserThemeKey = (): string => {
+    if (typeof window === 'undefined') return 'guest';
+    try {
+      const m = document.cookie.match(/(?:^|;\s*)kosisko_active_user=([^;]+)/);
+      if (m && m[1]) {
+        const u = decodeURIComponent(m[1]).trim().toLowerCase().replace(/[^a-z0-9@._-]/g, '');
+        if (u) return u;
+      }
+    } catch {}
+    return 'guest';
+  };
+
+  const purgeHeavyThemeCookies = () => {
+    if (typeof document === 'undefined') return;
+    try {
+      document.cookie.split(';').forEach((c) => {
+        const name = c.split('=')[0].trim();
+        if (name.startsWith('kosisko_theme_u_') || name === 'kosisko_studio_theme') {
+          document.cookie = `${name}=; path=/; domain=.kosisko.com; expires=Thu, 01 Jan 1970 00:00:00 UTC;`;
+          document.cookie = `${name}=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;`;
+        }
+      });
+    } catch {}
+  };
+
+  const readInitialStudioState = (): KosiskoStudioState => {
+    if (typeof window === 'undefined') return DEFAULT_STUDIO_STATE;
+    purgeHeavyThemeCookies();
+    try {
+      const uKey = getActiveUserThemeKey();
+      const bm = document.cookie.match(/(?:^|;\s*)kosisko_bootstrap_theme=([^;]+)/);
+      if (bm && bm[1]) {
+        try {
+          const decoded = JSON.parse(decodeURIComponent(bm[1]));
+          if (decoded && decoded.s && (!decoded.u || decoded.u === uKey || uKey === 'guest')) {
+            const targetKey = decoded.u || uKey;
+            localStorage.setItem(`kosisko_os_studio_user__${targetKey}`, JSON.stringify(decoded.s));
+          }
+        } catch {}
+        document.cookie = 'kosisko_bootstrap_theme=; path=/; domain=.kosisko.com; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
+        document.cookie = 'kosisko_bootstrap_theme=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
+      }
+      const storedLang = readStoredKosiskoLang();
+      const forcedW = localStorage.getItem("kosisko_workspace_width");
+      const raw = localStorage.getItem(`kosisko_os_studio_user__${uKey}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          ...DEFAULT_STUDIO_STATE,
+          ...parsed,
+          workspaceWidth: (forcedW === "centered" || forcedW === "full") ? forcedW : (parsed.workspaceWidth || "full"),
+          language: storedLang || ((parsed.language === 'hi' || parsed.language === 'en') ? parsed.language : 'en'),
+          zones: { ...DEFAULT_STUDIO_STATE.zones, ...(parsed.zones || {}) },
+          features: { ...DEFAULT_STUDIO_STATE.features, ...(parsed.features || {}) },
+        };
+      }
+    } catch {}
+    return { ...DEFAULT_STUDIO_STATE, language: readStoredKosiskoLang() };
+  };
+
+  const persistStudioEverywhere = (stateObj: KosiskoStudioState) => {
+    if (typeof window === 'undefined') return;
+    purgeHeavyThemeCookies();
+    try {
+      const uKey = getActiveUserThemeKey();
+      localStorage.setItem(`kosisko_os_studio_user__${uKey}`, JSON.stringify(stateObj));
+    } catch {}
+  };
+
+  // Kosisko OS Studio State (0ms User-Scoped Hydration)
+  const [studio, setStudio] = useState<KosiskoStudioState>(() => readInitialStudioState());
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioInitialTab, setStudioInitialTab] = useState<StudioTabKey>('themes');
 
@@ -89,10 +180,22 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
   const forceCleanLogout = (reasonQuery = 'logout=true') => {
     setIsLoggingOut(true);
     const did = typeof window !== 'undefined' ? localStorage.getItem('kosisko_device_id') || '' : '';
-    const savedStudio = typeof window !== 'undefined' ? localStorage.getItem('kosisko_os_studio_v1') : null;
-    const savedCustomThemes = typeof window !== 'undefined' ? localStorage.getItem('kosisko_custom_themes_v1') : null;
+    const preservedUserEntries: Record<string, string> = {};
+    if (typeof window !== 'undefined') {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i) || '';
+          if (k.startsWith('kosisko_os_studio_user__') || k.startsWith('kosisko_custom_themes_user__')) {
+            const v = localStorage.getItem(k);
+            if (v) preservedUserEntries[k] = v;
+          }
+        }
+      } catch {}
+    }
 
     document.cookie = 'kosisko_logged_in=; path=/; domain=.kosisko.com; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
+    document.cookie = 'kosisko_active_user=; path=/; domain=.kosisko.com; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
+    document.cookie = 'kosisko_active_user=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
     document.cookie = 'kosisko_logged_in=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
 
     try {
@@ -101,11 +204,17 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
       sessionStorage.setItem('kosisko_logout_active', 'true');
       localStorage.clear();
       if (did) localStorage.setItem('kosisko_device_id', did);
-      if (savedStudio) localStorage.setItem('kosisko_os_studio_v1', savedStudio);
-      if (savedCustomThemes) localStorage.setItem('kosisko_custom_themes_v1', savedCustomThemes);
+      Object.entries(preservedUserEntries).forEach(([k, v]) => {
+        try { localStorage.setItem(k, v); } catch {}
+      });
     } catch {}
 
-    window.location.replace(`/login?${reasonQuery}`);
+    document.cookie = 'kosisko_active_tenant=; path=/; domain=.kosisko.com; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
+    document.cookie = 'kosisko_active_tenant=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;';
+    const loginDest = window.location.hostname.endsWith('kosisko.com')
+      ? `https://kosisko.com/login?${reasonQuery}`
+      : `/login?${reasonQuery}`;
+    window.location.replace(loginDest);
   };
 
   // 1. Auth Guard + 0ms Cached Identity Hydration
@@ -118,13 +227,15 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
       return;
     }
 
-    // Hydrate cached identity synchronously before showing UI
+    // Hydrate user-scoped cached identity synchronously at 0ms before showing UI
     const subInfo = deriveSubdomainBranding();
-    setSubdomainLabel(subInfo.sub);
+    let resolvedSubLabel = subInfo.sub;
     try {
-      const cachedRaw = localStorage.getItem('kosisko_cached_identity_v1');
+      const uKey = getActiveUserThemeKey();
+      const cachedRaw = localStorage.getItem(`kosisko_identity_user__${uKey}`);
       if (cachedRaw) {
         const c = JSON.parse(cachedRaw);
+        if (c.subdomainLabel) resolvedSubLabel = c.subdomainLabel;
         if (c.firmName) setFirmName(c.firmName);
         else if (subInfo.firm) setFirmName(subInfo.firm);
         if (c.userFirstName) setUserFirstName(c.userFirstName);
@@ -136,6 +247,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
     } catch {
       if (subInfo.firm) setFirmName(subInfo.firm);
     }
+    setSubdomainLabel(resolvedSubLabel);
 
     setIsAuthorized(true);
     router.prefetch('/login');
@@ -144,24 +256,15 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
     router.prefetch('/customer/marketplace');
   }, [router]);
 
-  // 2. Load Saved Studio Preferences
+  // 2. Load Saved Studio Preferences (Strictly User-Scoped)
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('kosisko_os_studio_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const merged: KosiskoStudioState = {
-          ...DEFAULT_STUDIO_STATE,
-          ...parsed,
-          zones: { ...DEFAULT_STUDIO_STATE.zones, ...(parsed.zones || {}) },
-          features: { ...DEFAULT_STUDIO_STATE.features, ...(parsed.features || {}) },
-        };
-        setStudio(merged);
-        applyStudioTokensToDocument(merged);
-      } else {
-        applyStudioTokensToDocument(DEFAULT_STUDIO_STATE);
-      }
+      localStorage.removeItem('kosisko_os_studio_v1');
+      const initial = readInitialStudioState();
+      setStudio(initial);
+      applyStudioTokensToDocument(initial);
     } catch {
+      setStudio(DEFAULT_STUDIO_STATE);
       applyStudioTokensToDocument(DEFAULT_STUDIO_STATE);
     }
   }, []);
@@ -199,14 +302,17 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
   };
 
   const updateStudio = (next: KosiskoStudioState) => {
+    if (typeof window !== "undefined") localStorage.setItem("kosisko_studio_dirty_ts", String(Date.now()));
+    if (typeof window !== "undefined" && (next.workspaceWidth === "centered" || next.workspaceWidth === "full")) localStorage.setItem("kosisko_workspace_width", next.workspaceWidth);
+    if (next.language === 'hi' || next.language === 'en') persistKosiskoLang(next.language);
     setStudio(next);
     applyStudioTokensToDocument(next);
     try {
-      localStorage.setItem('kosisko_os_studio_v1', JSON.stringify(next));
+      persistStudioEverywhere(next);
     } catch {
       try {
         const slim = { ...next, dashboardWallpaper: next.dashboardWallpaper?.startsWith('data:') ? '' : next.dashboardWallpaper };
-        localStorage.setItem('kosisko_os_studio_v1', JSON.stringify(slim));
+        persistStudioEverywhere(slim);
       } catch {}
     }
     saveStudioToUserCloud(next);
@@ -263,6 +369,10 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
         if (res.ok) {
           const data = await res.json();
           const fn = data.user?.first_name || data.user?.username || 'Account';
+          const profU = String(data.user?.username || data.user?.email || data.user?.id || '').trim().toLowerCase().replace(/[^a-z0-9@._-]/g, '');
+          if (profU && typeof window !== 'undefined') {
+            document.cookie = `kosisko_active_user=${encodeURIComponent(profU)}; path=/; domain=.kosisko.com; max-age=31536000; SameSite=Lax; Secure`;
+          }
           const ln = data.user?.last_name || '';
           const subInfo = deriveSubdomainBranding();
           const org =
@@ -270,7 +380,12 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
             data.tenant?.name ||
             subInfo.firm ||
             'Kosisko Enterprise';
-          const sub = data.tenant?.subdomain ? `${data.tenant.subdomain}.kosisko.com` : subInfo.sub;
+          const customDom = (data.tenant?.custom_domain || data.custom_domain || '').trim().toLowerCase();
+          const sub = customDom
+            ? customDom
+            : data.tenant?.subdomain
+              ? `${data.tenant.subdomain}.kosisko.com`
+              : subInfo.sub;
           const full = `${fn} ${ln}`.trim();
           const initials = (fn.charAt(0) + (ln.charAt(0) || '')).toUpperCase();
 
@@ -309,35 +424,40 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
             }
           }
 
-          // Apply Cloud-Synced Studio Customizer settings tied to this User ID across ALL login methods
+          // Apply Cloud-Synced Studio Customizer settings tied strictly to this User ID
           const cloudPrefs = data.profile?.studio_preferences;
           if (cloudPrefs && typeof cloudPrefs === 'object' && Object.keys(cloudPrefs).length > 0) {
+            const explicitLocalLang = hasExplicitStoredKosiskoLang();
+            const resolvedLang = (cloudPrefs.language === 'hi' || cloudPrefs.language === 'en') ? cloudPrefs.language : (explicitLocalLang || 'en');
+            persistKosiskoLang(resolvedLang);
+            const localFresh = readInitialStudioState();
+            const dirtyTs = typeof window !== "undefined" ? Number(localStorage.getItem("kosisko_studio_dirty_ts") || "0") : 0;
+            const basePrefs = dirtyTs > 0 ? { ...cloudPrefs, ...localFresh } : { ...localFresh, ...cloudPrefs };
             const mergedCloud: KosiskoStudioState = {
               ...DEFAULT_STUDIO_STATE,
-              ...cloudPrefs,
-              zones: { ...DEFAULT_STUDIO_STATE.zones, ...(cloudPrefs.zones || {}) },
-              features: { ...DEFAULT_STUDIO_STATE.features, ...(cloudPrefs.features || {}) },
+              ...basePrefs,
+              workspaceWidth: ((typeof window !== "undefined" ? localStorage.getItem("kosisko_workspace_width") : null) || basePrefs.workspaceWidth || "full") as "full" | "centered",
+              language: resolvedLang,
+              zones: { ...DEFAULT_STUDIO_STATE.zones, ...(basePrefs.zones || {}) },
+              features: { ...DEFAULT_STUDIO_STATE.features, ...(basePrefs.features || {}) },
             };
             setStudio(mergedCloud);
             applyStudioTokensToDocument(mergedCloud);
-            try {
-              localStorage.setItem('kosisko_os_studio_v1', JSON.stringify(mergedCloud));
-            } catch {}
+            persistStudioEverywhere(mergedCloud);
           } else {
-            try {
-              const localRaw = localStorage.getItem('kosisko_os_studio_v1');
-              if (localRaw) {
-                const localParsed = JSON.parse(localRaw);
-                saveStudioToUserCloud(localParsed);
-              }
-            } catch {}
+            const userLocal = readInitialStudioState();
+            setStudio(userLocal);
+            applyStudioTokensToDocument(userLocal);
           }
 
           try {
+            localStorage.removeItem('kosisko_cached_identity_v1');
+            const idKey = profU || getActiveUserThemeKey();
             localStorage.setItem(
-              'kosisko_cached_identity_v1',
+              `kosisko_identity_user__${idKey}`,
               JSON.stringify({
                 firmName: org,
+                subdomainLabel: sub,
                 userFirstName: fn,
                 userFullName: full,
                 userInitials: initials,
@@ -537,8 +657,19 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
       playSound('chime');
       triggerCelebration();
     };
+    if (typeof window !== 'undefined') {
+      const curLang = (studio.language === 'hi' || studio.language === 'en') ? studio.language : readStoredKosiskoLang();
+      persistKosiskoLang(curLang);
+      applyAutomaticDomLanguage(curLang); 
+      setTimeout(() => applyAutomaticDomLanguage(curLang), 80);
+      const obs = new MutationObserver(() => {
+        const live = readStoredKosiskoLang();
+        applyAutomaticDomLanguage(live);
+      });
+      if (document.body) obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
     (window as any).isKosiskoRollingEnabled = () => studio.features.rollingNumbers !== false;
-  }, [studio.features.celebrationAnim, studio.features.rollingNumbers, studio.features.sound, studio.zones.accent]);
+  }, [studio.features.celebrationAnim, studio.features.rollingNumbers, studio.features.sound, studio.zones.accent, studio.language]);
 
   // Keep custom Favicon locked across Next.js route changes
   useEffect(() => {
@@ -653,14 +784,14 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
       return;
     }
     if (act.includes('full') || act.includes('फुल')) {
-      updateStudio({ ...studio, workspaceWidth: 'full' });
+      updateStudio({ ...studio, workspaceWidth: 'full' }); document.body.classList.remove('workspace-centered');
       playSound('click');
       setToastMsg({ text: 'Workspace set to Full-Width (100%).', ok: true });
       setTimeout(() => setToastMsg(null), 3500);
       return;
     }
     if (act.includes('center') || act.includes('सेंटर')) {
-      updateStudio({ ...studio, workspaceWidth: 'centered' });
+      updateStudio({ ...studio, workspaceWidth: 'centered' }); document.body.classList.add('workspace-centered');
       playSound('click');
       setToastMsg({ text: 'Workspace set to Centered Focus.', ok: true });
       setTimeout(() => setToastMsg(null), 3500);
@@ -963,7 +1094,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
     };
     attachPins();
     const obs = new MutationObserver(() => attachPins());
-    obs.observe(document.body, { childList: true, subtree: true });
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true });
     return () => obs.disconnect();
   }, [isAuthorized, pathname]);
 
@@ -1065,6 +1196,8 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
   const isCompact = studio.sidebarMode === 'compact';
   const isFloating = studio.sidebarMode === 'floating';
   const navPos = studio.navPosition || 'left';
+
+  const activeLang = (studio.language === 'hi' || studio.language === 'en') ? studio.language : 'en';
 
   const breadcrumbTitle =
     pathname === '/customer/profile'
@@ -1230,7 +1363,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
                       <span className={active ? 'text-os-accent' : ''}>
                         <VectorIcon name={mod.icon} />
                       </span>
-                      {!isCompact && <span className="truncate">{mod.name}</span>}
+                      {!isCompact && <span className="truncate">{(studio.language === "hi" && mod.name === "Cash Treasury & Khata") ? "नकद तिजोरी व खाता-बही" : mod.name}</span>}
                     </span>
                     {!isCompact && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />}
                   </Link>
@@ -1379,7 +1512,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
                         }`}
                       >
                         <VectorIcon name={mod.icon} className="w-3.5 h-3.5" />
-                        <span>{mod.name}</span>
+                        <span>{(studio.language === "hi" && mod.name === "Cash Treasury & Khata") ? "नकद तिजोरी व खाता-बही" : mod.name}</span>
                       </Link>
                     );
                   })}
@@ -1389,7 +1522,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
               <div className="flex items-center gap-2 text-xs min-w-0">
                 <span className="hidden sm:inline text-tb-muted font-medium">Workspace</span>
                 <span className="hidden sm:inline text-tb-muted">/</span>
-                <span className="font-bold text-tb-primary truncate">{breadcrumbTitle}</span>
+                <span key={pathname} className="font-bold text-tb-primary truncate">{pathname?.includes("cash-treasury")?(studio.language==="hi"?"नकद तिजोरी व खाता-बही":"Cash Treasury & Khata"):pathname?.includes("marketplace")?"App Marketplace":pathname?.includes("profile")?"Profile Settings":pathname?.includes("security")?"Security Hub":"Command Dashboard"}</span>
               </div>
             )}
           </div>
@@ -1449,6 +1582,26 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
               ))}
             </div>
 
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-os-s2 border border-os font-mono text-[10px]" title="Switch Dashboard Language (Theme Setting)">
+              {(['en', 'hi'] as const).map((lng) => {
+                const active = (studio.language || 'en') === lng;
+                return (
+                  <button
+                    key={lng}
+                    onClick={() => {
+                      updateStudio({ ...studio, language: lng });
+                      playSound('click');
+                    }}
+                    className={`px-2 py-1 rounded-lg cursor-pointer transition ${
+                      active ? 'bg-os-accent font-extrabold' : 'text-tb-muted hover:text-tb-primary'
+                    }`}
+                  >
+                    {lng === 'en' ? 'EN' : 'हिंदी'}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               onClick={() => {
                 setStudioInitialTab('themes');
@@ -1457,7 +1610,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
               }}
               className="px-3 py-1.5 rounded-xl bg-os-accent text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
             >
-              <span>Studio</span>
+              <span style={{textTransform:'none'}}>{(studio.language || 'en') === 'hi' ? 'स्टूडियो' : 'Studio'}</span>
             </button>
 
             <button

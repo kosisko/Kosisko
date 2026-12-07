@@ -121,6 +121,17 @@ function AuthCallbackContent() {
         // 🌟 1. रजिस्टर्ड यूज़र + सक्रिय दुकान (Instant Dashboard Launch)
         if (data.is_registered_user && data.workspace_url) {
           document.cookie = 'kosisko_logged_in=true; path=/; domain=.kosisko.com; SameSite=Lax; Secure';
+          try {
+            const uObj = data.user || data;
+            const uKey = String(uObj.username || uObj.email || uObj.id || '').trim().toLowerCase().replace(/[^a-z0-9@._-]/g, '');
+            if (uKey) {
+              document.cookie = `kosisko_active_user=${encodeURIComponent(uKey)}; path=/; domain=.kosisko.com; max-age=31536000; SameSite=Lax; Secure`;
+            }
+            if (data.studio_preferences && uKey) {
+              localStorage.setItem(`kosisko_os_studio_user__${uKey}`, JSON.stringify(data.studio_preferences));
+              setCrossSubdomainBootstrapTheme(uKey, data.studio_preferences);
+            }
+          } catch {}
           document.cookie = 'kosisko_logged_in=true; path=/; SameSite=Lax; Secure';
           sessionStorage.removeItem('kosisko_logout_active');
           sessionStorage.setItem('kosisko_session_active', 'true');
@@ -176,7 +187,19 @@ function AuthCallbackContent() {
 
         // 🌟 2. रजिस्टर्ड यूज़र + दुकान अभी नहीं बनी (Direct Workspace Onboarding)
         if (data.is_registered_user && !data.workspace_url) {
+          document.cookie = 'kosisko_active_tenant=__none__; path=/; domain=.kosisko.com; SameSite=Lax; Secure';
           document.cookie = 'kosisko_logged_in=true; path=/; domain=.kosisko.com; SameSite=Lax; Secure';
+          try {
+            const uObj = data.user || data;
+            const uKey = String(uObj.username || uObj.email || uObj.id || '').trim().toLowerCase().replace(/[^a-z0-9@._-]/g, '');
+            if (uKey) {
+              document.cookie = `kosisko_active_user=${encodeURIComponent(uKey)}; path=/; domain=.kosisko.com; max-age=31536000; SameSite=Lax; Secure`;
+            }
+            if (data.studio_preferences && uKey) {
+              localStorage.setItem(`kosisko_os_studio_user__${uKey}`, JSON.stringify(data.studio_preferences));
+              setCrossSubdomainBootstrapTheme(uKey, data.studio_preferences);
+            }
+          } catch {}
           document.cookie = 'kosisko_logged_in=true; path=/; SameSite=Lax; Secure';
           sessionStorage.removeItem('kosisko_logout_active');
           sessionStorage.setItem('kosisko_session_active', 'true');
@@ -311,6 +334,21 @@ function AuthCallbackContent() {
       </div>
     </div>
   );
+}
+
+function setCrossSubdomainBootstrapTheme(uKey: string, prefs: any) {
+  if (typeof document === 'undefined' || !uKey || !prefs || typeof prefs !== 'object' || Object.keys(prefs).length === 0) return;
+  try {
+    const slim = { ...prefs };
+    if (typeof slim.dashboardWallpaper === 'string' && slim.dashboardWallpaper.length > 2000) slim.dashboardWallpaper = '';
+    if (typeof slim.customLogoUrl === 'string' && slim.customLogoUrl.length > 2000) slim.customLogoUrl = '';
+    if (typeof slim.customFaviconUrl === 'string' && slim.customFaviconUrl.length > 2000) slim.customFaviconUrl = '';
+    const packed = encodeURIComponent(JSON.stringify({ u: uKey, s: slim }));
+    if (packed.length < 3600) {
+      document.cookie = `kosisko_bootstrap_theme=${packed}; path=/; domain=.kosisko.com; max-age=60; SameSite=Lax; Secure`;
+      document.cookie = `kosisko_bootstrap_theme=${packed}; path=/; max-age=60; SameSite=Lax; Secure`;
+    }
+  } catch {}
 }
 
 export default function AuthCallbackPage() {

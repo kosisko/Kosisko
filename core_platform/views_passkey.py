@@ -390,15 +390,26 @@ def passkey_login_verify(request):
         subdomain = resolved_sub or 'ratan'
         target_url = '/customer/dashboard'
 
+        user_studio_prefs = {}
+        try:
+            from .models import UserProfile
+            u_prof = UserProfile.objects.filter(user=user).first()
+            if u_prof and isinstance(u_prof.studio_preferences, dict):
+                user_studio_prefs = u_prof.studio_preferences
+        except Exception:
+            pass
+
         resp = JsonResponse({
             'status': 'success',
             'token': access_token,
             'access_token': access_token,
             'refresh_token': refresh_token,
             'redirect_url': target_url,
+            'studio_preferences': user_studio_prefs,
             'user': {
                 'id': user.id,
                 'username': user.username,
+                'email': user.email,
                 'subdomain': subdomain
             }
         })

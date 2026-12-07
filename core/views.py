@@ -11,14 +11,14 @@ def dashboard_view(request):
 
     # 1. Safeguard: अगर tenant स्ट्रिंग है, तो उसे `tenants.models.Tenant` के ऑब्जेक्ट में बदलें
     if isinstance(tenant, str):
-        tenant = Tenant.objects.filter(name=tenant).first() or Tenant.objects.first()
+        tenant = Tenant.objects.filter(subdomain=tenant).first() or Tenant.objects.filter(name=tenant).first()
 
     # 2. अगर कोई सब-डोमेन/टैनेंट नहीं है (Super Admin Master View)
     if not tenant:
         total_tenants = Tenant.objects.count()
         total_modules = BusinessModule.objects.count()
         active_subscriptions = TenantAppSubscription.objects.filter(status='ACTIVE').count()
-        recent_tenants = Tenant.objects.all().order_by('-created_at')[:5]
+        recent_tenants = Tenant.objects.all().order_by('-created_at')[:5] if (getattr(request, 'user', None) and (request.user.is_staff or request.user.is_superuser)) else Tenant.objects.none()
 
         context = {
             'is_master_admin': True,
